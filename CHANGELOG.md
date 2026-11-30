@@ -4,6 +4,12 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+## [0.5.2] - 2026-11-30
+
+### Added
+- Linux: games started from Steam appear as their own app with the game's name and icon, instead of
+  being counted under Steam.
+
 ## [0.5.1] - 2026-11-14
 
 ### Fixed

@@ -422,6 +422,12 @@ fn classify_app(c: &Cached, apps: &AppIndex) -> Option<(Arc<str>, Arc<str>)> {
         return None;
     }
     if let Some(id) = &c.cgroup.app_id {
+        // A game started from Steam: its own scope, but no launcher entry.
+        if let Some(game) = super::steam::app_id(id) {
+            let name =
+                super::steam::game_name(game).unwrap_or_else(|| format!("Steam game {game}"));
+            return Some((Arc::from(format!("steam:{game}")), Arc::from(name)));
+        }
         // An app scope is only shown as an app if it has a visible launcher entry.
         // Autostarted helpers (also launched into app-*.scope) remain background processes.
         return match apps.by_id(id) {

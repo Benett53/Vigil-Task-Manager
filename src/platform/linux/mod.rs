@@ -10,6 +10,7 @@ pub mod procfs;
 mod sensors;
 pub mod services;
 pub mod startup;
+pub mod steam;
 pub mod users;
 pub mod window;
 

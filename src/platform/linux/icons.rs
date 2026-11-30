@@ -1,7 +1,7 @@
 //! Application icons from the freedesktop.org icon theme.
 //!
-//! An icon key is either `app:<desktop id>` (a process grouped into an application) or the
-//! path of an executable. The desktop entry gives the icon name, which is looked up in the
+//! An icon key is `app:<desktop id>` (a process grouped into an application),
+//! `steam:<app id>` (a game started from Steam) or the path of an executable. The desktop entry gives the icon name, which is looked up in the
 //! user's icon theme, the themes it inherits and `hicolor`, then in `/usr/share/pixmaps`.
 //! Runs on the icon thread only, so plain file system lookups are fine here.
 
@@ -103,6 +103,15 @@ impl Resolver {
     }
 
     fn find(&self, key: &str) -> Option<PathBuf> {
+        if let Some(game) = key
+            .strip_prefix("steam:")
+            .and_then(|id| id.parse::<u32>().ok())
+        {
+            // Steam installs this icon with a desktop shortcut; otherwise use its cache.
+            return self
+                .lookup(&format!("steam_icon_{game}"), false)
+                .or_else(|| super::steam::icon_file(game));
+        }
         if let Some(id) = key.strip_prefix("app:") {
             let entry = self.apps.by_id(id)?;
             return self.lookup(&entry.icon, false);
@@ -298,7 +307,14 @@ fn load_image(path: &Path) -> Option<(usize, usize, Vec<u8>)> {
             &mut pixmap.as_mut(),
         );
     } else {
-        let src = tiny_skia::Pixmap::decode_png(&data).ok()?;
+        let src = if path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("jpg") || e.eq_ignore_ascii_case("jpeg"))
+        {
+            decode_jpeg(&data)?
+        } else {
+            tiny_skia::Pixmap::decode_png(&data).ok()?
+        };
         let scale = SIZE as f32 / src.width().max(src.height()) as f32;
         let dx = (SIZE as f32 - src.width() as f32 * scale) / 2.0;
         let dy = (SIZE as f32 - src.height() as f32 * scale) / 2.0;
@@ -323,6 +339,21 @@ fn load_image(path: &Path) -> Option<(usize, usize, Vec<u8>)> {
         return None;
     }
     Some((SIZE as usize, SIZE as usize, rgba))
+}
+
+/// JPEG (Steam's game icons) as a premultiplied pixmap; the images are opaque.
+fn decode_jpeg(data: &[u8]) -> Option<tiny_skia::Pixmap> {
+    use zune_jpeg::zune_core::{
+        bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions,
+    };
+    let options = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGBA);
+    let mut decoder = zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(data), options);
+    let pixels = decoder.decode().ok()?;
+    let (w, h) = decoder.dimensions()?;
+    if w == 0 || h == 0 || w > 1024 || h > 1024 || pixels.len() != w * h * 4 {
+        return None;
+    }
+    tiny_skia::Pixmap::from_vec(pixels, tiny_skia::IntSize::from_wh(w as u32, h as u32)?)
 }
 
 #[cfg(test)]
@@ -374,11 +405,16 @@ mod tests {
             "/usr/lib/firefox/firefox",
             "/usr/bin/dolphin",
             "/usr/bin/bash",
+            "steam:4000",
         ] {
             let t = std::time::Instant::now();
             let found = r.find(key);
             let img = r.icon(key).is_some();
             println!("{key}: {found:?} image={img} in {:?}", t.elapsed());
+        }
+        // Steam's cached JPEG icon, used when the theme has none.
+        if let Some(p) = super::super::steam::icon_file(4000) {
+            println!("steam cache {p:?}: image={}", load_image(&p).is_some());
         }
     }
 }

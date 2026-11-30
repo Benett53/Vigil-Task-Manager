@@ -202,7 +202,12 @@ pub fn init_icon_thread() {
 /// or on Linux the application it belongs to (its launcher names the icon).
 pub fn app_icon_key<'a>(exe: &'a Arc<str>, app_id: Option<&'a Arc<str>>) -> &'a Arc<str> {
     match app_id {
-        Some(id) if cfg!(target_os = "linux") && id.starts_with("app:") => id,
+        Some(id)
+            if cfg!(target_os = "linux")
+                && (id.starts_with("app:") || id.starts_with("steam:")) =>
+        {
+            id
+        }
         _ => exe,
     }
 }
