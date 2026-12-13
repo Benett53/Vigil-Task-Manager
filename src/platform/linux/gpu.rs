@@ -66,15 +66,16 @@ impl GpuMonitor {
         }
     }
 
-    /// Starts a new sampling round.
-    pub fn begin(&mut self, elapsed_secs: f64) {
+    /// Starts a new sampling round. `processes` asks NVML for per-process data as well,
+    /// which takes a few milliseconds and is only read by a full process scan.
+    pub fn begin(&mut self, elapsed_secs: f64, processes: bool) {
         self.elapsed_ns = (elapsed_secs * 1e9).max(1.0);
         self.engine_busy.clear();
         self.clients_seen.clear();
         self.seen_keys.clear();
         self.nv_procs.clear();
         if let Some(nv) = self.nvidia.as_mut() {
-            self.nv_samples = nv.sample(true);
+            self.nv_samples = nv.sample(processes);
             for g in &self.nv_samples {
                 for &(pid, util, mem) in &g.procs {
                     let e = self.nv_procs.entry(pid).or_insert((None, None));
@@ -500,11 +501,11 @@ mod tests {
         };
         let first = "drm-pdev:\t0000:03:00.0\ndrm-client-id:\t1\ndrm-engine-gfx:\t1000000000 ns\n";
         let second = "drm-pdev:\t0000:03:00.0\ndrm-client-id:\t1\ndrm-engine-gfx:\t1250000000 ns\n";
-        m.begin(1.0);
+        m.begin(1.0, false);
         let p = m.account_process(10, [first, first].into_iter()).unwrap();
         assert_eq!(p.util, 0.0);
         m.finish();
-        m.begin(1.0);
+        m.begin(1.0, false);
         let p = m.account_process(10, [second].into_iter()).unwrap();
         assert!((p.util - 25.0).abs() < 0.01);
         assert!((p.busy_secs - 0.25).abs() < 1e-6);
