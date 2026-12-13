@@ -4,6 +4,13 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+### Changed
+- Linux: NVIDIA per-process statistics are only queried when the process list is refreshed.
+
+### Fixed
+- In narrow windows the search field no longer overlaps the header buttons. The buttons shrink to
+  icons, and if that is not enough the search field moves below the title.
+
 ## [0.5.2] - 2026-11-30
 
 ### Added

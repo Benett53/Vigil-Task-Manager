@@ -107,11 +107,12 @@ impl Collector {
         let disks = self.disks.sample(elapsed, &self.sensors);
         let nets = self.nets.sample(elapsed, &self.sensors);
 
-        self.gpu.begin(elapsed);
+        let scan = with_processes || self.procs_seq == 0;
+        self.gpu.begin(elapsed, scan);
         // Scanning every process is the most expensive part of a refresh; the caller
         // throttles it when no page shows per-process data. GPU accounting continues
         // for the (few) processes known to use the GPU so graphs stay live.
-        if with_processes || self.procs_seq == 0 {
+        if scan {
             let r = self.scanner.scan(
                 self.info.logical,
                 &self.apps,
@@ -459,7 +460,7 @@ mod bench {
             let _ = c.disks.sample(0.25, &c.sensors);
             let _ = c.nets.sample(0.25, &c.sensors);
             lap(&mut parts[2]);
-            c.gpu.begin(0.25);
+            c.gpu.begin(0.25, true);
             let r = c
                 .scanner
                 .scan(c.info.logical, &c.apps, &mut c.users, &mut c.gpu);

@@ -50,6 +50,80 @@ struct Applied {
     speed: UpdateSpeed,
 }
 
+/// Header toolbar buttons as (icon, label).
+const VIEW_BUTTON: (&str, &str) = (icon::SLIDERS_HORIZONTAL, "View");
+const EFFICIENCY_BUTTON: (&str, &str) = (icon::LEAF, "Efficiency mode");
+const END_BUTTON: (&str, &str) = (icon::X_CIRCLE, "End task");
+const RUN_BUTTON: (&str, &str) = (icon::PLUS, "Run new task");
+
+const SEARCH_MIN_WIDTH: f32 = 120.0;
+const SEARCH_MAX_WIDTH: f32 = 320.0;
+/// Width the search field needs around the text: margins, magnifier and clear button.
+const SEARCH_CHROME: f32 = 80.0;
+
+fn toolbar_label((icon, label): (&str, &str), icons_only: bool) -> String {
+    if icons_only {
+        icon.to_owned()
+    } else {
+        format!("{icon} {label}")
+    }
+}
+
+/// Width of the page's buttons on the right of the header, including the "more" menu.
+fn toolbar_width(ui: &Ui, page: Page, icons_only: bool) -> f32 {
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let spacing = ui.spacing();
+    let button = |text: String, font: egui::FontId| {
+        let galley = ui
+            .painter()
+            .layout_no_wrap(text, font, egui::Color32::PLACEHOLDER);
+        (galley.size().x + 2.0 * spacing.button_padding.x).max(spacing.interact_size.x)
+    };
+    let buttons: &[(&str, &str)] = match page {
+        Page::Processes | Page::Details => {
+            &[VIEW_BUTTON, EFFICIENCY_BUTTON, END_BUTTON, RUN_BUTTON]
+        }
+        Page::Settings => &[],
+        _ => &[RUN_BUTTON],
+    };
+    let more = button(
+        icon::DOTS_THREE_OUTLINE.to_owned(),
+        egui::FontId::proportional(16.0),
+    );
+    buttons.iter().fold(more, |width, &b| {
+        width + spacing.item_spacing.x + button(toolbar_label(b, icons_only), font.clone())
+    })
+}
+
+#[derive(Debug, PartialEq)]
+struct HeaderFit {
+    icons_only: bool,
+    search_inline: bool,
+}
+
+/// Decides how the header fits into `room`, the width right of the page title: first the
+/// buttons lose their labels, then the search field gets its own row.
+fn header_fit(room: f32, labelled: f32, icons: f32) -> HeaderFit {
+    // The gap between the search field and the buttons.
+    let search = SEARCH_MIN_WIDTH + SEARCH_CHROME + 8.0;
+    if room >= labelled + search {
+        HeaderFit {
+            icons_only: false,
+            search_inline: true,
+        }
+    } else if room >= icons + search {
+        HeaderFit {
+            icons_only: true,
+            search_inline: true,
+        }
+    } else {
+        HeaderFit {
+            icons_only: room < labelled,
+            search_inline: false,
+        }
+    }
+}
+
 /// Compact window requested on the command line.
 #[derive(Clone, Copy)]
 pub enum StartCompact {
@@ -956,67 +1030,81 @@ impl VigilApp {
                     }),
             )
             .show(ui, |ui| {
-                ui.horizontal(|ui| {
+                let row = ui.horizontal(|ui| {
                     ui.label(
                         RichText::new(self.page.title())
                             .font(theme::semibold(20.0))
                             .color(ui.visuals().strong_text_color()),
                     );
                     ui.add_space(16.0);
-                    if self.page != Page::Settings {
-                        let dark = ui.visuals().dark_mode;
-                        // Leave room for the page's toolbar on the right.
-                        let reserve = match self.page {
-                            Page::Processes | Page::Details => 460.0,
-                            _ => 170.0,
-                        };
-                        let search_width = (ui.available_width() - reserve).clamp(120.0, 320.0);
-                        egui::Frame::new()
-                            .fill(if dark {
-                                ui.visuals().extreme_bg_color
-                            } else {
-                                ui.visuals().widgets.inactive.weak_bg_fill
-                            })
-                            .corner_radius(8.0)
-                            .inner_margin(egui::Margin::symmetric(10, 5))
-                            .show(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 6.0;
-                                    ui.label(RichText::new(icon::MAGNIFYING_GLASS).weak());
-                                    let edit = ui.add(
-                                        egui::TextEdit::singleline(&mut self.search)
-                                            .hint_text("Search  (Ctrl+F)")
-                                            .frame(egui::Frame::NONE)
-                                            .margin(egui::Margin::ZERO)
-                                            .desired_width(search_width),
-                                    );
-                                    if self.focus_search {
-                                        edit.request_focus();
-                                        self.focus_search = false;
-                                    }
-                                    if edit.changed() {
-                                        self.search_lower = self.search.trim().to_lowercase();
-                                    }
-                                    if !self.search.is_empty()
-                                        && ui
-                                            .add(egui::Button::new(icon::X).frame(false).small())
-                                            .on_hover_text("Clear search")
-                                            .clicked()
-                                    {
-                                        self.clear_search();
-                                    }
-                                });
-                            });
+                    let fit = header_fit(
+                        ui.available_width(),
+                        toolbar_width(ui, self.page, false),
+                        toolbar_width(ui, self.page, true),
+                    );
+                    if self.page != Page::Settings && fit.search_inline {
+                        let room = ui.available_width()
+                            - toolbar_width(ui, self.page, fit.icons_only)
+                            - ui.spacing().item_spacing.x;
+                        self.search_box(ui, room);
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         self.more_menu(ui, actions);
-                        self.page_actions(ui, actions);
+                        self.page_actions(ui, actions, fit.icons_only);
                     });
+                    fit
+                });
+                // Too narrow for one row: the search field moves below the title.
+                if self.page != Page::Settings && !row.inner.search_inline {
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| self.search_box(ui, ui.available_width()));
+                }
+            });
+    }
+
+    /// The search field, at most `room` wide including its frame.
+    fn search_box(&mut self, ui: &mut Ui, room: f32) {
+        let dark = ui.visuals().dark_mode;
+        let width = (room - SEARCH_CHROME).clamp(SEARCH_MIN_WIDTH, SEARCH_MAX_WIDTH);
+        egui::Frame::new()
+            .fill(if dark {
+                ui.visuals().extreme_bg_color
+            } else {
+                ui.visuals().widgets.inactive.weak_bg_fill
+            })
+            .corner_radius(8.0)
+            .inner_margin(egui::Margin::symmetric(10, 5))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    ui.label(RichText::new(icon::MAGNIFYING_GLASS).weak());
+                    let edit = ui.add(
+                        egui::TextEdit::singleline(&mut self.search)
+                            .hint_text("Search  (Ctrl+F)")
+                            .frame(egui::Frame::NONE)
+                            .margin(egui::Margin::ZERO)
+                            .desired_width(width),
+                    );
+                    if self.focus_search {
+                        edit.request_focus();
+                        self.focus_search = false;
+                    }
+                    if edit.changed() {
+                        self.search_lower = self.search.trim().to_lowercase();
+                    }
+                    if !self.search.is_empty()
+                        && ui
+                            .add(egui::Button::new(icon::X).frame(false).small())
+                            .on_hover_text("Clear search")
+                            .clicked()
+                    {
+                        self.clear_search();
+                    }
                 });
             });
     }
 
-    fn page_actions(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
+    fn page_actions(&mut self, ui: &mut Ui, actions: &mut Vec<Action>, icons_only: bool) {
         let view = View {
             snap: &self.snap,
             history: &self.history,
@@ -1053,7 +1141,7 @@ impl VigilApp {
                 } else {
                     self.settings.processes_columns.clone()
                 };
-                ui.menu_button(format!("{} View", icon::SLIDERS_HORIZONTAL), |ui| {
+                let view_menu = ui.menu_button(toolbar_label(VIEW_BUTTON, icons_only), |ui| {
                     if details {
                         ui.checkbox(&mut tree, "Show as process tree");
                     } else {
@@ -1094,13 +1182,20 @@ impl VigilApp {
                         }
                     }
                 });
+                if icons_only {
+                    view_menu.response.on_hover_text("View");
+                }
                 let eff_on = matches!(&selection, Some((_, true)));
                 if ui
                     .add_enabled(
                         selection.is_some(),
-                        egui::Button::new(format!("{} Efficiency mode", icon::LEAF)).selected(eff_on),
+                        egui::Button::new(toolbar_label(EFFICIENCY_BUTTON, icons_only)).selected(eff_on),
                     )
-                    .on_hover_text("Lower the priority of the selection to save energy and keep other apps responsive")
+                    .on_hover_text(if icons_only {
+                        "Efficiency mode: lower the priority of the selection"
+                    } else {
+                        "Lower the priority of the selection to save energy and keep other apps responsive"
+                    })
                     .clicked()
                     && let Some((pids, on)) = selection
                 {
@@ -1109,7 +1204,7 @@ impl VigilApp {
                 if ui
                     .add_enabled(
                         end.is_some(),
-                        egui::Button::new(format!("{} End task", icon::X_CIRCLE)),
+                        egui::Button::new(toolbar_label(END_BUTTON, icons_only)),
                     )
                     .on_hover_text("End the selected task (Delete)")
                     .clicked()
@@ -1134,8 +1229,12 @@ impl VigilApp {
         }
         if self.page != Page::Settings
             && ui
-                .button(format!("{} Run new task", icon::PLUS))
-                .on_hover_text("Start a program (Ctrl+N)")
+                .button(toolbar_label(RUN_BUTTON, icons_only))
+                .on_hover_text(if icons_only {
+                    "Run new task (Ctrl+N)"
+                } else {
+                    "Start a program (Ctrl+N)"
+                })
                 .clicked()
         {
             actions.push(Action::RunTaskDialog);
@@ -1446,5 +1545,23 @@ impl eframe::App for VigilApp {
 
     fn auto_save_interval(&self) -> Duration {
         Duration::from_secs(60)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{HeaderFit, header_fit};
+
+    #[test]
+    fn header_shrinks_buttons_before_wrapping_the_search_field() {
+        let fit = |room| header_fit(room, 500.0, 220.0);
+        let expect = |icons_only, search_inline| HeaderFit {
+            icons_only,
+            search_inline,
+        };
+        assert_eq!(fit(800.0), expect(false, true));
+        assert_eq!(fit(600.0), expect(true, true));
+        assert_eq!(fit(520.0), expect(true, true));
+        assert_eq!(fit(400.0), expect(true, false));
     }
 }
