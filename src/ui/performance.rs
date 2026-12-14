@@ -547,6 +547,7 @@ pub fn show_compact(
             let d = devices.iter().find(|d| d.spec.sel == state.selected)?;
             let resp = ui
                 .scope_builder(egui::UiBuilder::new().sense(Sense::click()), |ui| {
+                    ui.style_mut().interaction.selectable_labels = false;
                     ui.spacing_mut().item_spacing.y = 2.0;
                     egui::Sides::new().shrink_left().truncate().show(
                         ui,
@@ -667,6 +668,8 @@ fn card_entry(ui: &mut Ui, state: &mut State, d: Device<'_>, cap: usize) -> egui
     let selected = state.selected == spec.sel;
     let resp = ui
         .scope_builder(egui::UiBuilder::new().sense(Sense::click()), |ui| {
+            // Selectable labels would take the clicks meant for the card.
+            ui.style_mut().interaction.selectable_labels = false;
             let hovered = ui.response().hovered();
             let visuals = ui.visuals();
             let fill = if selected {
