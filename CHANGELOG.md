@@ -4,6 +4,8 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+## [0.5.4] - 2026-12-15
+
 ### Fixed
 - Performance page: clicking the text on a device card now selects the device, and double-click and
   right-click work on the text of the cards and of the mini view.
