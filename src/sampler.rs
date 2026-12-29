@@ -4,9 +4,11 @@
 //! snapshot at the configured interval, hands it over through a channel and wakes
 //! the UI. Between samples egui sleeps, so an idle Vigil costs close to nothing.
 
+use crate::export::Recording;
 use crate::model::Snapshot;
 use crate::platform::Collector;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
@@ -17,25 +19,33 @@ pub enum Command {
     /// Scan the process list only every N-th refresh (1 = every refresh).
     SetProcessEvery(u32),
     RefreshNow,
+    SetRecording(bool),
+}
+
+pub enum Event {
+    Sample(Arc<Snapshot>),
+    RecordingStarted(PathBuf),
+    RecordingStopped(PathBuf),
+    RecordingFailed(std::io::Error),
 }
 
 pub struct Sampler {
     commands: Sender<Command>,
-    snapshots: Receiver<Arc<Snapshot>>,
+    events: Receiver<Event>,
 }
 
 impl Sampler {
     /// Starts the sampler. `wake` is called after each new snapshot (used to repaint the UI).
     pub fn spawn(interval: Duration, paused: bool, wake: impl Fn() + Send + 'static) -> Sampler {
         let (cmd_tx, cmd_rx) = mpsc::channel::<Command>();
-        let (snap_tx, snap_rx) = mpsc::channel::<Arc<Snapshot>>();
+        let (snap_tx, snap_rx) = mpsc::channel::<Event>();
         std::thread::Builder::new()
             .name("vigil-sampler".into())
             .spawn(move || run(interval, paused, cmd_rx, snap_tx, wake))
             .expect("failed to start sampler thread");
         Sampler {
             commands: cmd_tx,
-            snapshots: snap_rx,
+            events: snap_rx,
         }
     }
 
@@ -43,9 +53,9 @@ impl Sampler {
         let _ = self.commands.send(cmd);
     }
 
-    /// Returns all snapshots received since the last call, oldest first.
-    pub fn drain(&self) -> Vec<Arc<Snapshot>> {
-        self.snapshots.try_iter().collect()
+    /// Returns all events received since the last call, oldest first.
+    pub fn drain(&self) -> Vec<Event> {
+        self.events.try_iter().collect()
     }
 }
 
@@ -53,10 +63,11 @@ fn run(
     mut interval: Duration,
     mut paused: bool,
     commands: Receiver<Command>,
-    out: Sender<Arc<Snapshot>>,
+    out: Sender<Event>,
     wake: impl Fn(),
 ) {
     let mut collector: Option<Collector> = None;
+    let mut recording: Option<Recording> = None;
     let mut failures = 0u32;
     let mut process_every: u32 = 1;
     let mut tick: u64 = 0;
@@ -82,7 +93,13 @@ fn run(
         match catch_unwind(AssertUnwindSafe(|| c.sample(with_processes))) {
             Ok(snapshot) => {
                 failures = 0;
-                if out.send(Arc::new(snapshot)).is_err() {
+                if let Some(csv) = &mut recording
+                    && let Err(e) = csv.record(&snapshot)
+                {
+                    recording = None;
+                    let _ = out.send(Event::RecordingFailed(e));
+                }
+                if out.send(Event::Sample(Arc::new(snapshot))).is_err() {
                     return; // UI is gone
                 }
                 wake();
@@ -106,10 +123,25 @@ fn run(
             } else {
                 deadline.saturating_duration_since(Instant::now())
             };
-            if !paused && timeout.is_zero() {
-                break;
-            }
             match commands.recv_timeout(timeout) {
+                Ok(Command::SetRecording(enabled)) => {
+                    let event = if enabled && recording.is_none() {
+                        match Recording::start() {
+                            Ok(csv) => {
+                                let path = csv.path.clone();
+                                recording = Some(csv);
+                                Event::RecordingStarted(path)
+                            }
+                            Err(e) => Event::RecordingFailed(e),
+                        }
+                    } else if !enabled && let Some(csv) = recording.take() {
+                        Event::RecordingStopped(csv.path)
+                    } else {
+                        continue;
+                    };
+                    let _ = out.send(event);
+                    wake();
+                }
                 Ok(Command::SetInterval(d)) => {
                     interval = d.max(Duration::from_millis(100));
                     deadline = started + interval;

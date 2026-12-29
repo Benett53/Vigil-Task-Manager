@@ -4,6 +4,16 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-30
+
+### Added
+- Record performance samples to CSV from the Performance page.
+
+### Fixed
+- Linux process disk rates use the time since the last successful I/O counter read.
+- Idle processes no longer reset the Last active time in App history.
+- CSV exports keep existing files when names collide.
+
 ## [0.5.4] - 2026-12-15
 
 ### Fixed

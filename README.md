@@ -34,6 +34,15 @@ as administrator (polkit on Linux, UAC on Windows).
 
 Settings and app history are stored locally. The only network connection is the update check (see [Updates](#updates)).
 
+### Performance recording
+
+Select **Performance → … → Record performance (CSV)**. Stop from the status bar or the same menu.
+The file is saved in Downloads, or in your home directory if Downloads is missing.
+Each sample contains one row per CPU aggregate, memory aggregate, disk, network adapter, GPU and
+temperature sensor. Rows share a Unix timestamp in milliseconds. Unavailable fields are blank.
+Recording follows the update speed and continues across pages. Pausing updates pauses automatic
+sampling. Files grow until you stop recording or close Vigil.
+
 ### GPU support
 
 | Driver | Utilization | Memory | Per process |

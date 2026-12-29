@@ -32,7 +32,7 @@ struct Cached {
     app_checked: bool,
     unit: Option<Arc<str>>,
     last_cpu_ticks: u64,
-    last_io: Option<(u64, u64)>,
+    last_io: Option<(u64, u64, Instant)>,
     /// (rss pages from `stat`, private bytes, resident bytes) of the last `statm` read.
     last_mem: Option<(u64, u64, u64)>,
     drm_fds: Vec<u32>,
@@ -193,9 +193,8 @@ impl ProcessScanner {
             };
             cache.last_cpu_ticks = cpu_ticks;
 
-            // A process that used no CPU time since the last scan cannot have touched its
-            // memory or I/O counters, so its cached values are reused. Every 10th scan
-            // (staggered by pid) re-reads everything to catch shared-memory changes.
+            // Recheck cached values at least every tenth scan. A zero tick delta
+            // can still hide short bursts of activity.
             let idle = !fresh && delta_ticks == 0 && !(seq + pid as u64).is_multiple_of(10);
 
             // Memory
@@ -218,7 +217,7 @@ impl ProcessScanner {
             // Disk I/O (only readable for own processes unless running as root)
             let mut disk = None;
             if idle && cache.last_io.is_some() {
-                disk = Some((0, 0));
+                disk = Some((0, 0, 1.0));
             } else if !cache.kernel_thread
                 && (self.current_uid == 0 || cache.uid == self.current_uid)
             {
@@ -227,12 +226,7 @@ impl ProcessScanner {
                 if read_into(&self.path, &mut self.buf).is_ok()
                     && let Some((r, w)) = parse_pid_io(&self.buf)
                 {
-                    let (dr, dw) = match cache.last_io {
-                        Some((pr, pw)) if !fresh => (r.saturating_sub(pr), w.saturating_sub(pw)),
-                        _ => (0, 0),
-                    };
-                    cache.last_io = Some((r, w));
-                    disk = Some((dr, dw));
+                    disk = Some(io_delta(&mut cache.last_io, r, w, now));
                 }
             }
 
@@ -313,8 +307,8 @@ impl ProcessScanner {
                 threads: nthreads,
                 nice,
                 start_time: self.boot_time + (start_ticks as f64 / self.clk_tck) as u64,
-                disk_read: disk.map(|d| d.0 as f64 / elapsed),
-                disk_write: disk.map(|d| d.1 as f64 / elapsed),
+                disk_read: disk.map(|d| d.0 as f64 / d.2),
+                disk_write: disk.map(|d| d.1 as f64 / d.2),
                 disk_read_delta: disk.map_or(0, |d| d.0),
                 disk_write_delta: disk.map_or(0, |d| d.1),
                 gpu: gpu_usage.map(|g| g.util),
@@ -479,9 +473,43 @@ fn drm_fds(pid: u32) -> Vec<u32> {
     out
 }
 
+// Use the last successful counter read, including across skipped or failed scans.
+fn io_delta(
+    previous: &mut Option<(u64, u64, Instant)>,
+    read: u64,
+    written: u64,
+    now: Instant,
+) -> (u64, u64, f64) {
+    match previous.replace((read, written, now)) {
+        Some((r, w, at)) => (
+            read.saturating_sub(r),
+            written.saturating_sub(w),
+            now.duration_since(at).as_secs_f64().max(0.001),
+        ),
+        None => (0, 0, 1.0),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::display_name;
+
+    #[test]
+    fn io_window_tracks_actual_reads() {
+        use std::time::{Duration, Instant};
+        let now = Instant::now();
+        let mut last = None;
+        assert_eq!(super::io_delta(&mut last, 100, 200, now), (0, 0, 1.0));
+        let (r, w, dt) = super::io_delta(&mut last, 1100, 700, now + Duration::from_secs(10));
+        assert_eq!(
+            (r, w, r as f64 / dt, w as f64 / dt),
+            (1000, 500, 100.0, 50.0)
+        );
+        assert_eq!(
+            super::io_delta(&mut last, 1, 1, now + Duration::from_millis(10500)),
+            (0, 0, 0.5)
+        );
+    }
 
     #[test]
     fn names() {

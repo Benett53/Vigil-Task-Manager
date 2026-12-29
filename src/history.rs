@@ -185,12 +185,6 @@ impl AppHistory {
                 (Some(id), Some(name)) => (&**id, &**name, true),
                 _ => (&*p.name, &*p.name, false),
             };
-            if !active && self.apps.contains_key(key) {
-                if let Some(u) = self.apps.get_mut(key) {
-                    u.last_seen = now;
-                }
-                continue;
-            }
             if !active {
                 continue;
             }
@@ -227,6 +221,24 @@ impl AppHistory {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn idle_process_keeps_last_activity() {
+        let mut history = AppHistory::new();
+        let mut snap = Snapshot::empty(Default::default());
+        let mut p = crate::platform::common::tests::proc(1, 0, Some("demo"), ProcKind::App);
+        p.cpu_delta = 1.0;
+        snap.procs = vec![p].into();
+        history.record(&snap);
+        history.apps.get_mut("demo").unwrap().last_seen = 1;
+        let p = &mut std::sync::Arc::make_mut(&mut snap.procs)[0];
+        p.cpu_delta = 0.0;
+        history.record(&snap);
+        assert_eq!(history.apps["demo"].last_seen, 1);
+        std::sync::Arc::make_mut(&mut snap.procs)[0].disk_read_delta = 12;
+        history.record(&snap);
+        assert!(history.apps["demo"].last_seen > 1);
+    }
 
     #[test]
     fn series_is_bounded() {

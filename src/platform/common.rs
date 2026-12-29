@@ -40,12 +40,12 @@ pub fn inherit_apps(procs: &mut [Process]) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::model::ProcState;
     use std::sync::Arc;
 
-    fn proc(pid: u32, ppid: u32, app: Option<&str>, kind: ProcKind) -> Process {
+    pub(crate) fn proc(pid: u32, ppid: u32, app: Option<&str>, kind: ProcKind) -> Process {
         Process {
             pid,
             ppid,

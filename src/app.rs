@@ -4,7 +4,7 @@
 use crate::history::{AppHistory, History, ProcessHistory};
 use crate::model::{ProcSignal, ProcessDetails, Service, Snapshot, StartupEntry, StaticInfo};
 use crate::platform::{self, ActionError, ActionResult};
-use crate::sampler::{Command, Sampler};
+use crate::sampler::{Command, Event, Sampler};
 use crate::settings::{Page, ProcessColumns, Settings, ThemeChoice, UpdateSpeed};
 use crate::ui::dialogs::{
     AffinityDialog, Confirm, Dialogs, Outcome, PropertiesWindow, Retry, RunTask,
@@ -153,6 +153,7 @@ pub struct VigilApp {
     applied: Option<Applied>,
     page: Page,
     sampler: Sampler,
+    recording: Option<std::path::PathBuf>,
     snap: Arc<Snapshot>,
     has_data: bool,
     history: History,
@@ -243,6 +244,7 @@ impl VigilApp {
             settings,
             applied: None,
             sampler,
+            recording: None,
             snap: Arc::new(Snapshot::empty(Arc::new(StaticInfo::default()))),
             has_data: false,
             history: History::default(),
@@ -305,7 +307,24 @@ impl VigilApp {
 
     /// Pulls new snapshots and job results. Runs even while the window is hidden.
     fn pump(&mut self) {
-        for snap in self.sampler.drain() {
+        for event in self.sampler.drain() {
+            let snap = match event {
+                Event::Sample(snap) => snap,
+                Event::RecordingStarted(path) => {
+                    self.recording = Some(path);
+                    continue;
+                }
+                Event::RecordingStopped(path) => {
+                    self.recording = None;
+                    self.set_status(format!("Recording saved to {}", path.display()), false);
+                    continue;
+                }
+                Event::RecordingFailed(e) => {
+                    self.recording = None;
+                    self.set_status(format!("Recording failed: {e}"), true);
+                    continue;
+                }
+            };
             self.history.record(&snap, self.settings.graph_points);
             // Process lists are reused between throttled scans; count each scan once.
             if snap.procs_seq != self.snap.procs_seq {
@@ -1262,6 +1281,25 @@ impl VigilApp {
                 }
             });
             ui.checkbox(&mut self.settings.always_on_top, "Always on top");
+            if self.page == Page::Performance || self.recording.is_some() {
+                ui.separator();
+                let active = self.recording.is_some();
+                let label = if active {
+                    "Stop recording"
+                } else {
+                    "Record performance (CSV)"
+                };
+                if ui
+                    .button(format!("{} {label}", icon::FILE_CSV))
+                    .on_hover_text(
+                        "Save performance samples to Downloads at the selected update speed",
+                    )
+                    .clicked()
+                {
+                    self.sampler.send(Command::SetRecording(!active));
+                    ui.close();
+                }
+            }
             if self.page == Page::Performance {
                 ui.separator();
                 if ui
@@ -1318,7 +1356,7 @@ impl VigilApp {
             .as_ref()
             .filter(|(_, at, _)| at.elapsed() < Duration::from_secs(8));
         let paused = self.settings.update_speed == UpdateSpeed::Paused;
-        if message.is_none() && !paused && self.running_jobs == 0 {
+        if message.is_none() && !paused && self.running_jobs == 0 && self.recording.is_none() {
             return;
         }
         egui::Panel::bottom("status")
@@ -1336,6 +1374,17 @@ impl VigilApp {
                                 .small()
                                 .color(colors::WARN),
                         );
+                    }
+                    if let Some(path) = &self.recording {
+                        ui.label(
+                            RichText::new(format!("{} Recording", icon::RECORD))
+                                .small()
+                                .color(colors::DANGER),
+                        )
+                        .on_hover_text(path.display().to_string());
+                        if ui.small_button("Stop").clicked() {
+                            self.sampler.send(Command::SetRecording(false));
+                        }
                     }
                     if self.running_jobs > 0 {
                         ui.spinner();
